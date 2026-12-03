@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const KEY = 'finanzas.v1';
 const CATS = ['Comida fuera', 'Salidas / ocio', 'Transporte extra', 'Compras', 'Regalos', 'Salud', 'Consumo personal', 'Otros'];
 const MES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -47,7 +47,14 @@ const libre = m => inc(m) - planTotal(m);
 const impr = m => sumI(act(m).filter(i => i.kind === 'imprevistos'));
 const disponible = m => libre(m) + impr(m);
 const expOf = k => S.expenses.filter(e => e.date.startsWith(k));
-const spentFree = k => expOf(k).reduce((a, e) => a + e.amount, 0);
+const isTrk = it => it.kind === 'gasto' && !it.notrack && it.status !== 'noaplica';
+const trackItems = m => m ? m.items.filter(i => isTrk(i) && i.trackKey) : [];
+const spentAll = k => expOf(k).reduce((a, e) => a + e.amount, 0);
+const spentTrack = (k, key) => expOf(k).filter(e => e.track === key).reduce((a, e) => a + e.amount, 0);
+const overTotal = k => trackItems(S.months[k]).reduce((a, i) => a + Math.max(0, spentTrack(k, i.trackKey) - amt(i)), 0);
+const spentFree = k => { const keys = new Set(trackItems(S.months[k]).map(i => i.trackKey)); return expOf(k).filter(e => !keys.has(e.track)).reduce((a, e) => a + e.amount, 0) + overTotal(k); };
+const trackName = key => { for (const m of Object.values(S.months)) { const i = m.items.find(x => x.trackKey === key); if (i) return i.concept; } return ''; };
+const trackedKeys = () => new Set(Object.values(S.months).flatMap(m => trackItems(m).map(i => i.trackKey)));
 const paidTotal = m => sumI(m.items.filter(i => i.status === 'pagado'));
 const monthKeys = () => Object.keys(S.months).sort();
 const debt = id => S.debts.find(d => d.id === id);
@@ -68,7 +75,7 @@ function dueDate(k, it) {
 function daysTo(d) { const t = new Date(); t.setHours(0, 0, 0, 0); return Math.round((d - t) / 864e5); }
 function weekSpent() {
   const a = isoDate(weekStart()), b = isoDate(addDays(weekStart(), 6));
-  return S.expenses.filter(e => e.date >= a && e.date <= b).reduce((s, e) => s + e.amount, 0);
+  const tk = trackedKeys(); return S.expenses.filter(e => e.date >= a && e.date <= b && !tk.has(e.track)).reduce((s, e) => s + e.amount, 0);
 }
 function setStatus(it, st, date) {
   const was = it.status;
@@ -93,7 +100,7 @@ function makeNext(fromKey, withCarry) {
 }
 function snapshot(m) {
   const byCat = {}; expOf(m.key).forEach(e => byCat[e.cat] = (byCat[e.cat] || 0) + e.amount);
-  return { income: inc(m), planned: planTotal(m), paid: paidTotal(m), libre: libre(m), spentFree: spentFree(m.key), byCat, available: disponible(m),
+  return { income: inc(m), planned: planTotal(m), paid: paidTotal(m), libre: libre(m), spentFree: spentFree(m.key), spentAll: spentAll(m.key), track: trackItems(m).map(i => ({ concept: i.concept, budget: amt(i), spent: spentTrack(m.key, i.trackKey) })), byCat, available: disponible(m),
     saved: sumI(m.items.filter(i => i.kind === 'ahorro' && i.status === 'pagado')), debts: S.debts.map(d => ({ name: d.name, saldo: d.saldo })), closedAt: todayISO() };
 }
 
@@ -145,13 +152,24 @@ const extraTotal = k => (S.extras || []).filter(e => e.date.startsWith(k)).reduc
 const savedTotal = () => (S.smoves || []).reduce((a, x) => a + x.amount, 0);
 const savedIn = k => (S.smoves || []).filter(x => x.date.startsWith(k) && x.amount > 0).reduce((a, x) => a + x.amount, 0);
 const goalSaved = id => (S.smoves || []).filter(x => x.goalId === id).reduce((a, x) => a + x.amount, 0);
-function migrate() {
+function migrate13() {
   if ((S.mig || 0) >= 13) return;
   ['extras', 'smoves', 'sgoals', 'notes'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
   const all = []; Object.values(S.months || {}).forEach(m => m.items.forEach(i => { if (i.kind === 'ahorro') all.push(i); }));
   if (all.length && !S.sgoals.some(g => g.colchon)) S.sgoals.push({ id: 'colchon', name: 'Colchón', target: all.filter(i => i.status !== 'noaplica').reduce((a, i) => a + amt(i), 0), colchon: true });
   all.forEach(i => { if (i.status === 'pagado' && !S.smoves.some(x => x.itemId === i.id)) S.smoves.push({ id: uid(), date: i.paidDate || todayISO(), amount: amt(i), note: i.concept, goalId: S.sgoals.some(g => g.id === 'colchon') ? 'colchon' : null, itemId: i.id }); });
   S.mig = 13; save();
+}
+function migrate() {
+  migrate13();
+  if ((S.mig || 0) >= 14) return;
+  const keys = {};
+  Object.values(S.months || {}).forEach(m => m.items.forEach(i => { if (i.kind === 'gasto' && !i.trackKey) { const n = i.concept.replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase(); i.trackKey = keys[n] || (keys[n] = 'k' + uid()); } }));
+  S.mig = 14; save();
+}
+function budgetsCard(k) {
+  const m = S.months[k], its = trackItems(m).filter(i => amt(i) > 0); if (!its.length) return '';
+  return `<div class="card"><h3>Presupuestos de ${monthName(k).split(' ')[0].toLowerCase()} <small>toca + para anotar</small></h3>${its.map(i => { const sp = spentTrack(k, i.trackKey), b = amt(i), left = b - sp; return `<div class="row"><div class="mid"><div class="t">${esc(i.concept)}</div><small>Gastado ${money(sp)} de ${money(b)}</small><div class="bar thin"><i class="${sp > b ? 'w' : ''}" style="width:${Math.min(100, sp / b * 100)}%"></i></div></div><div class="r"><b class="${left < 0 ? 'rd' : 'g'}">${left < 0 ? 'Te pasaste ' + money(-left) : 'Queda ' + money(left)}</b><button class="btn s sm" data-act="expNew" data-track="${i.trackKey}" style="margin-top:5px">+ Anotar</button></div></div>`; }).join('')}</div>`;
 }
 function ball(size = 24, gray = false) {
   const f = gray ? 'var(--dg)' : '#E8702A', k = gray ? 'var(--dg2)' : '#3a1d0c';
@@ -180,7 +198,7 @@ function applyTheme() {
   const t = S.settings.theme || 'auto', r = document.documentElement;
   if (t === 'auto') { if (r.dataset.mine) { r.removeAttribute('data-theme'); delete r.dataset.mine; } } else { r.dataset.theme = t; r.dataset.mine = '1'; }
   const dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
-  let m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#162447' : '#E3B170';
+  let m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#0C0D10' : '#16181D';
 }
 if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -218,11 +236,12 @@ function vHoy() {
     ${wk ? `<div style="display:flex;justify-content:space-between;font-size:13px"><span>Gastado ${money(sp)}</span><span>Límite ${money(wk)}</span></div><div class="bar"><i class="${sp > wk ? 'w' : ''}" style="width:${pc}%;${sp > wk ? 'background:#e57a4a' : ''}"></i></div>
     <div class="big ${sp > wk ? 'rd' : 'g'}" style="margin-top:8px">${sp > wk ? 'Expulsado: te pasaste ' + money(sp - wk) : 'Queda ' + money(wk - sp)}</div>${fouls(sp, wk)}` : `<div class="empty">Define un límite semanal en Ajustes.</div>`}
     <div class="two"><button class="btn s" data-act="expNew">+ Anotar gasto</button><button class="btn s" data-act="extraNew">+ Ingreso extra</button></div></div>`;
+  h += budgetsCard(k);
   // libre del mes
   const gs = spentFree(k), dsp = disponible(m);
   h += `<div class="card"><h3>Libres de ${monthName(k)}</h3><div style="display:flex;justify-content:space-between;font-size:13px"><span>Gastado ${money(gs)}</span><span>Disponible ${money(dsp)}</span></div>
     <div class="bar"><i class="${gs > dsp ? 'w' : ''}" style="width:${dsp > 0 ? Math.min(100, gs / dsp * 100) : 100}%"></i></div>
-    <div class="big ${dsp - gs < 0 ? 'rd' : 'g'}" style="margin-top:8px">Queda ${money(dsp - gs)}</div></div>`;
+    <div class="big ${dsp - gs < 0 ? 'rd' : 'g'}" style="margin-top:8px">Queda ${money(dsp - gs)}</div>${overTotal(k) ? `<div class="note">Incluye ${money(overTotal(k))} que te pasaste en presupuestos.</div>` : ''}</div>`;
   h += notesCard();
   const d = new Date();
   return { title: 'Hoy', sub: (t => t.charAt(0).toUpperCase() + t.slice(1))(d.toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long' })), body: h };
@@ -247,6 +266,11 @@ function vRes() {
 }
 
 /* ---------- vista: PAGOS (presupuesto del mes) ---------- */
+function trkLine(k, it) {
+  if (!isTrk(it) || !it.trackKey || amt(it) <= 0) return '';
+  const sp = spentTrack(k, it.trackKey), b = amt(it), left = b - sp;
+  return `<small class="${left < 0 ? 'rd' : ''}">Gastado ${money(sp)} · ${left < 0 ? 'te pasaste ' + money(-left) : 'queda ' + money(left)}</small><div class="bar thin"><i class="${sp > b ? 'w' : ''}" style="width:${Math.min(100, sp / b * 100)}%"></i></div>`;
+}
 function vPag() {
   const ks = monthKeys(); if (!ks.length) return { title: 'Pagos', body: '<div class="empty">Sin meses todavía.</div>' };
   const k = selMonth('month'), m = S.months[k];
@@ -255,7 +279,7 @@ function vPag() {
   const rest = items.filter(i => !(i.due || i.status === 'atrasado'));
   const row = it => `<div class="row">
     <span class="chk ${it.status === 'pagado' ? 'd' : ''}" data-act="toggle" data-m="${k}" data-i="${it.id}">${it.status === 'pagado' ? ball(19) : ''}</span>
-    <div class="mid tap" data-act="itemEdit" data-m="${k}" data-i="${it.id}"><div class="t" style="${it.status === 'noaplica' ? 'opacity:.5' : ''}">${esc(it.concept)}</div><small>${dueTxt(m, it)}${it.usd ? ' · US$ ' + it.usd : ''}</small></div>
+    <div class="mid tap" data-act="itemEdit" data-m="${k}" data-i="${it.id}"><div class="t" style="${it.status === 'noaplica' ? 'opacity:.5' : ''}">${esc(it.concept)}</div><small>${dueTxt(m, it)}${it.usd ? ' · US$ ' + it.usd : ''}</small>${trkLine(k, it)}</div>
     <div class="r tap" data-act="itemEdit" data-m="${k}" data-i="${it.id}"><b>${money(amt(it))}</b>${pillFor(m, it)}</div></div>`;
   const paid = paidTotal(m), tot = planTotal(m);
   let h = chips(ks, k, 'setMonth') + `<div class="card"><div class="two"><div class="tap" data-act="incEdit" data-m="${k}"><small class="mu">Ingreso ✎</small><div class="big">${money(inc(m))}</div></div><div><small class="mu">Libre del plan</small><div class="big ${libre(m) < 0 ? 'rd' : 'g'}">${money(libre(m))}</div></div></div>
@@ -273,7 +297,7 @@ function vPag() {
 /* ---------- vista: LIBRES ---------- */
 function vLib() {
   const ks = monthKeys(); if (!ks.length) return { title: 'Gastos libres', body: '<div class="empty">Sin meses todavía.</div>' };
-  const k = selMonth('lmonth'), m = S.months[k], dsp = disponible(m), gs = spentFree(k);
+  const k = selMonth('lmonth'), m = S.months[k], dsp = disponible(m), gs = spentFree(k), gsAll = spentAll(k);
   const ex = expOf(k).sort((a, b) => b.date.localeCompare(a.date));
   const byCat = {}; ex.forEach(e => byCat[e.cat] = (byCat[e.cat] || 0) + e.amount);
   const wk = +S.settings.weekly || 0, sp = weekSpent();
@@ -281,11 +305,12 @@ function vLib() {
    <div style="display:flex;justify-content:space-between;font-size:13px"><span>Gastado ${money(gs)}</span><span>de ${money(dsp)}</span></div>
    <div class="bar"><i style="width:${dsp > 0 ? Math.min(100, gs / dsp * 100) : 100}%;${gs > dsp ? 'background:#e57a4a' : ''}"></i></div>
    <div class="big ${dsp - gs < 0 ? 'rd' : 'g'}" style="margin-top:8px">Queda ${money(dsp - gs)}</div>
-   <div class="note">Libre del plan ${money(libre(m))} + imprevistos ${money(impr(m))}</div></div>`;
+   <div class="note">Libre del plan ${money(libre(m))} + imprevistos ${money(impr(m))}${overTotal(k) ? '. Incluye ' + money(overTotal(k)) + ' que te pasaste en presupuestos' : ''}</div></div>`;
+  h += budgetsCard(k);
   if (wk) h += `<div class="card"><h3>Esta semana <small>límite ${money(wk)}</small></h3><div class="bar"><i style="width:${Math.min(100, sp / wk * 100)}%;${sp > wk ? 'background:#e57a4a' : ''}"></i></div><div class="${sp > wk ? 'rd' : 'g'}" style="margin-top:6px;font-weight:700">${sp > wk ? 'Te pasaste ' + money(sp - wk) : 'Quedan ' + money(wk - sp)}</div>${fouls(sp, wk)}</div>`;
   const cats = Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a]);
-  if (cats.length) h += `<div class="card"><h3>Por categoría</h3>${cats.map(c => `<div class="row"><div class="mid"><div class="t">${esc(c)}</div><div class="bar" style="margin-top:4px"><i style="width:${byCat[c] / gs * 100}%"></i></div></div><div class="r"><b>${money(byCat[c])}</b></div></div>`).join('')}</div>`;
-  h += `<div class="card"><h3>Movimientos <small>${ex.length}</small></h3>${ex.map(e => `<div class="row tap" data-act="expEdit" data-id="${e.id}"><div class="mid"><div class="t">${esc(e.desc || e.cat)}</div><small>${fdate(e.date)} · ${esc(e.cat)}</small>${e.note ? '<small style="white-space:pre-wrap">💬 ' + esc(e.note) + '</small>' : ''}</div><div class="r"><b>${money(e.amount)}</b></div></div>`).join('') || '<div class="empty">Aún no hay gastos anotados este mes.</div>'}</div>`;
+  if (cats.length) h += `<div class="card"><h3>Por categoría</h3>${cats.map(c => `<div class="row"><div class="mid"><div class="t">${esc(c)}</div><div class="bar" style="margin-top:4px"><i style="width:${gsAll ? byCat[c] / gsAll * 100 : 0}%"></i></div></div><div class="r"><b>${money(byCat[c])}</b></div></div>`).join('')}</div>`;
+  h += `<div class="card"><h3>Movimientos <small>${ex.length}</small></h3>${ex.map(e => `<div class="row tap" data-act="expEdit" data-id="${e.id}"><div class="mid"><div class="t">${esc(e.desc || e.cat)}</div><small>${fdate(e.date)} · ${esc(e.cat)}${e.track && trackName(e.track) ? ' · de ' + esc(trackName(e.track)) : ''}</small>${e.note ? '<small style="white-space:pre-wrap">💬 ' + esc(e.note) + '</small>' : ''}</div><div class="r"><b>${money(e.amount)}</b></div></div>`).join('') || '<div class="empty">Aún no hay gastos anotados este mes.</div>'}</div>`;
   h += `<button class="fab" data-act="expNew" aria-label="Anotar gasto">+</button>`;
   return { title: 'Gastos libres', sub: monthName(k), body: h };
 }
@@ -335,7 +360,7 @@ function vHist() {
   let h = `<div class="card"><h3>Libre del plan vs. gastado</h3>${barChart(ks.map(k => ({ l: monthShort(k), a: Math.max(0, libre(S.months[k])), b: spentFree(k) })))}</div>`;
   if (sel) {
     const byCat = {}; expOf(sel).forEach(e => byCat[e.cat] = (byCat[e.cat] || 0) + e.amount);
-    const cats = Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a]), tot = spentFree(sel);
+    const cats = Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a]), tot = spentAll(sel);
     h += chips(ks, sel, 'setHMonth') + `<div class="card"><h3>Gasto por categoría <small>${monthName(sel)}</small></h3>${cats.map(c => `<div class="row"><div class="mid"><div class="t">${esc(c)}</div><div class="bar" style="margin-top:4px"><i style="width:${byCat[c] / tot * 100}%"></i></div></div><div class="r"><b>${money(byCat[c])}</b></div></div>`).join('') || '<div class="empty">Sin gastos ese mes.</div>'}</div>`;
   }
   h += `<div class="card"><h3>Meses cerrados</h3>${closed.map(k => { const s = S.months[k].snapshot || {}; return `<div class="row tap" data-act="histDetail" data-k="${k}"><div class="mid"><div class="t">${monthName(k)}</div><small>Pagado ${money(s.paid)} · Libres ${money(s.spentFree)}</small></div><div class="r"><b>${money((s.income || 0) - (s.paid || 0) - (s.spentFree || 0))}</b><small>sobrante real</small></div></div>`; }).join('') || '<div class="empty">Cuando cierres un mes aparecerá aquí.</div>'}</div>`;
@@ -385,9 +410,10 @@ function itemSheet(mk, id) {
   const body = `<label>Concepto</label><input name="concept" value="${esc(it.concept)}">
    <div class="two"><div><label>Monto RD$</label><input name="amount" inputmode="decimal" value="${it.usd ? '' : it.amount || ''}" placeholder="0"></div><div><label>o Monto US$</label><input name="usd" inputmode="decimal" value="${it.usd || ''}" placeholder="opcional"></div></div>
    <div class="two"><div><label>Día de vencimiento</label><input name="due" inputmode="numeric" value="${it.due || ''}" placeholder="1–31"></div><div><label>Estado</label><select name="status">${Object.keys(ST).map(s => `<option value="${s}" ${it.status === s ? 'selected' : ''}>${ST[s]}</option>`).join('')}</select></div></div>
-   <label>Tipo</label><select name="kind">${Object.keys(KINDS).map(s => `<option value="${s}" ${it.kind === s ? 'selected' : ''}>${KINDS[s]}</option>`).join('')}</select>
+   <label>Tipo</label><select name="kind" onchange="document.getElementById('trkrow').hidden=this.value!=='gasto'">${Object.keys(KINDS).map(s => `<option value="${s}" ${it.kind === s ? 'selected' : ''}>${KINDS[s]}</option>`).join('')}</select>
    <label>Descuenta del saldo de la deuda</label><select name="debtId"><option value="">— ninguna —</option>${S.debts.map(d => `<option value="${d.id}" ${it.debtId === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
    <label>Fecha de pago</label><input name="paidDate" type="date" value="${it.paidDate || ''}">
+   <div id="trkrow" ${it.kind === 'gasto' ? '' : 'hidden'}><label class="sw"><input name="track" type="checkbox" ${it.notrack ? '' : 'checked'}> Llevar seguimiento: los gastos que anotes se descuentan de este monto</label></div>
    <label class="sw"><input name="recurring" type="checkbox" ${it.recurring ? 'checked' : ''}> Repetir cada mes (se copia al cerrar)</label>
    <button class="btn" data-sa="save">Guardar</button>${it._new ? '' : '<button class="btn d" data-sa="del">Eliminar concepto</button>'}`;
   sheet(it._new ? 'Nuevo concepto' : 'Editar concepto', body, {
@@ -396,6 +422,7 @@ function itemSheet(mk, id) {
       if (!it._new) setStatus(it, 'pendiente'); // revierte efecto en deuda antes de editar
       it.concept = c; it.usd = num(val(o, 'usd')) || null; it.amount = it.usd ? 0 : num(val(o, 'amount'));
       it.due = num(val(o, 'due')) || null; it.kind = val(o, 'kind'); it.debtId = val(o, 'debtId') || null; it.recurring = chkv(o, 'recurring');
+      it.notrack = it.kind === 'gasto' ? !chkv(o, 'track') : false; if (it.kind === 'gasto' && !it.notrack && !it.trackKey) it.trackKey = 'k' + uid();
       const st = val(o, 'status'), pd = val(o, 'paidDate') || null;
       delete it._new; if (!m.items.includes(it)) m.items.push(it);
       it.status = 'pendiente'; setStatus(it, st, pd);
@@ -404,19 +431,24 @@ function itemSheet(mk, id) {
     del: () => ask('¿Eliminar este concepto del mes?' + (it.applied ? ' Se revertirá el pago aplicado a la deuda.' : ''), 'Eliminar', () => { setStatus(it, 'pendiente'); m.items = m.items.filter(i => i !== it); save(); render(); }, true)
   });
 }
-function expSheet(id) {
+function expSheet(id, pre) {
   const e = id ? S.expenses.find(x => x.id === id) : { id: uid(), date: todayISO(), desc: '', cat: CATS[0], amount: 0, _new: true };
+  if (pre && e._new) e.track = pre;
+  const mk0 = S.months[e.date.slice(0, 7)] ? e.date.slice(0, 7) : curKey(), tk = trackItems(S.months[mk0]);
   sheet(e._new ? 'Anotar gasto' : 'Editar gasto', `<label>Monto RD$</label><input name="amount" inputmode="decimal" value="${e.amount || ''}" autofocus>
    <label>Descripción</label><input name="desc" value="${esc(e.desc)}" placeholder="¿En qué fue?">
    <label>Categoría</label><select name="cat">${CATS.map(c => `<option ${e.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+   ${tk.length ? `<label>Se descuenta de</label><select name="track"><option value="">Efectivo libre (imprevistos)</option>${tk.map(i => { const l = amt(i) - spentTrack(mk0, i.trackKey); return `<option value="${i.trackKey}" ${e.track === i.trackKey ? 'selected' : ''}>${esc(i.concept)} (${l >= 0 ? 'queda ' + n0(l) : 'pasado ' + n0(-l)})</option>`; }).join('')}</select>` : ''}
    <label>Comentario (opcional)</label><textarea name="note" rows="2" placeholder="Ej: salimos con el equipo, me pasé un poco…">${esc(e.note || '')}</textarea>
    <label>Fecha</label><input name="date" type="date" value="${e.date}">
    <button class="btn" data-sa="save">Guardar</button>${e._new ? '' : '<button class="btn d" data-sa="del">Eliminar</button>'}`, {
     save: (b, o) => {
       const a = num(val(o, 'amount')); if (a <= 0) return toast('Pon el monto');
       e.amount = a; e.desc = val(o, 'desc').trim(); e.cat = val(o, 'cat'); e.date = val(o, 'date') || todayISO(); e.note = val(o, 'note').trim();
+      const ts = o.querySelector('[name=track]'); if (ts) { if (ts.value) e.track = ts.value; else delete e.track; }
       if (e._new) { delete e._new; S.expenses.push(e); }
       const k = e.date.slice(0, 7); if (!S.months[k]) toast('Ese mes no está en tu plan; el gasto cuenta solo en la semana.');
+      else if (e.track) { const it = trackItems(S.months[k]).find(i => i.trackKey === e.track); if (it) { const l = amt(it) - spentTrack(k, e.track); toast(l >= 0 ? 'Anotado en ' + it.concept + ': queda ' + money(l) : 'Te pasaste ' + money(-l) + ' en ' + it.concept + '; se resta de tus libres'); } }
       save(); closeSheet(); render();
     },
     del: () => { S.expenses = S.expenses.filter(x => x !== e); save(); closeSheet(); render(); }
@@ -552,8 +584,8 @@ function csv() {
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; const L = [];
   L.push(['PAGOS'].map(q).join(',')); L.push(['Mes', 'Concepto', 'Tipo', 'Monto RD$', 'Estado', 'Vence (día)', 'Fecha pagado'].map(q).join(','));
   monthKeys().forEach(k => S.months[k].items.forEach(i => L.push([monthName(k), i.concept, KINDS[i.kind], amt(i), ST[i.status], i.due || '', i.paidDate || ''].map(q).join(','))));
-  L.push(''); L.push(['GASTOS LIBRES'].map(q).join(',')); L.push(['Fecha', 'Descripción', 'Categoría', 'Monto RD$', 'Comentario'].map(q).join(','));
-  S.expenses.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(e => L.push([e.date, e.desc, e.cat, e.amount, e.note || ''].map(q).join(',')));
+  L.push(''); L.push(['GASTOS LIBRES'].map(q).join(',')); L.push(['Fecha', 'Descripción', 'Categoría', 'Monto RD$', 'Descontado de', 'Comentario'].map(q).join(','));
+  S.expenses.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(e => L.push([e.date, e.desc, e.cat, e.amount, e.track ? trackName(e.track) : '', e.note || ''].map(q).join(',')));
   L.push(''); L.push(['DEUDAS'].map(q).join(',')); L.push(['Deuda', 'Saldo RD$', 'Estimado'].map(q).join(','));
   S.debts.forEach(d => L.push([d.name, d.saldo, d.est ? 'sí' : 'no'].map(q).join(',')));
   L.push(''); L.push(['INGRESOS EXTRA'].map(q).join(',')); L.push(['Fecha', 'Descripción', 'Monto RD$'].map(q).join(','));
@@ -604,13 +636,14 @@ const A = {
   setMonth: d => { view.month = d.k; render(); }, setLMonth: d => { view.lmonth = d.k; render(); }, setHMonth: d => { view.hmonth = d.k; render(); },
   toggle: d => { const it = S.months[d.m].items.find(i => i.id === d.i); setStatus(it, it.status === 'pagado' ? 'pendiente' : 'pagado'); save(); render(); const dd = it.debtId && debt(it.debtId); toast(it.status !== 'pagado' ? 'Pago deshecho' : dd && dd.saldo <= 0 ? '¡Triple! ' + dd.name + ' saldada' : it.kind === 'ahorro' ? '¡Tiro libre! Ahorro guardado' : '¡Canasta!'); },
   itemEdit: d => itemSheet(d.m, d.i), itemNew: d => itemSheet(d.m),
-  expNew: () => expSheet(), expEdit: d => expSheet(d.id),
+  expNew: d => expSheet(null, d.track), expEdit: d => expSheet(d.id),
   debtEdit: d => debtSheet(d.id), debtNew: () => debtSheet(),
   cobro: d => cobroSheet(d.k), checkin: () => checkinSheet(),
   closeMonth: d => closeSheetMonth(d.m),
   planMonth: () => { const ks = monthKeys(); if (!ks.length) return; const last = ks[ks.length - 1]; const n = makeNext(last); view.month = n.key; save(); render(); toast(monthName(n.key) + ' creado'); },
   histDetail: d => { const m = S.months[d.k], s = m.snapshot || {}; sheet(monthName(d.k), `<div class="row"><div class="mid"><div class="t">Ingreso</div></div><div class="r"><b>${money(s.income)}</b></div></div><div class="row"><div class="mid"><div class="t">Plan</div></div><div class="r"><b>${money(s.planned)}</b></div></div><div class="row"><div class="mid"><div class="t">Pagado</div></div><div class="r"><b>${money(s.paid)}</b></div></div><div class="row"><div class="mid"><div class="t">Gastos libres</div></div><div class="r"><b>${money(s.spentFree)}</b></div></div><div class="row"><div class="mid"><div class="t">Ahorrado en colchón</div></div><div class="r"><b>${money(s.saved)}</b></div></div>
     <h3 style="margin:14px 0 4px;font-size:13px">Conceptos</h3>${m.items.map(i => `<div class="row"><div class="mid"><div class="t" style="font-weight:500">${esc(i.concept)}</div></div><div class="r"><b>${money(amt(i))}</b>${pillFor(m, i)}</div></div>`).join('')}
+    ${(s.track || []).length ? `<h3 style="margin:14px 0 4px;font-size:13px">Presupuestos por concepto</h3>${s.track.map(t => `<div class="row"><div class="mid"><div class="t" style="font-weight:500">${esc(t.concept)}</div><small>Presupuesto ${money(t.budget)}</small></div><div class="r"><b class="${t.spent > t.budget ? 'rd' : ''}">${money(t.spent)}</b></div></div>`).join('')}` : ''}
     <h3 style="margin:14px 0 4px;font-size:13px">Libres por categoría</h3>${Object.keys(s.byCat || {}).map(c => `<div class="row"><div class="mid">${esc(c)}</div><div class="r"><b>${money(s.byCat[c])}</b></div></div>`).join('') || '<div class="empty">Sin gastos.</div>'}
     <button class="btn s" data-sa="reopen">Reabrir mes</button>`, { reopen: () => { m.closed = false; save(); closeSheet(); render(); } }); },
   saveSettings: () => { const r = num($('#s_rate').value); if (r <= 0) return toast('Tasa inválida'); S.settings.rate = r; S.settings.payday = Math.min(31, Math.max(1, num($('#s_pay').value) || 30)); S.settings.weekly = num($('#s_wk').value); S.settings.meta = $('#s_meta').value.trim() || S.settings.meta; save(); toast('Ajustes guardados'); render(); },
