@@ -115,3 +115,9 @@ svg text{font-family:inherit;fill:var(--mu)}
 #lock .bigball{margin-bottom:10px}
 
 .bar.thin{height:6px;margin-top:5px}
+
+/* v1.5 */
+#nav button{font-size:10.5px}
+#nav button b{font-size:18px}
+.crow input{margin:0}
+.crow .x{flex:none}
