@@ -154,3 +154,20 @@ svg text{font-family:inherit;fill:var(--mu)}
 .di.on{background:var(--soft);font-weight:700}
 .dv{padding:12px 20px;font-size:12px;color:var(--mu);border-top:1px solid var(--ln)}
 @media (prefers-reduced-motion:reduce){#drawer,.dpanel{transition:none}}
+
+/* v1.7 calendario */
+.calh{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.calh b{font-size:16px}
+.calh .btn{width:42px;padding:6px 0;font-size:20px}
+.cg{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.cg>span{font-size:11px;color:var(--mu);padding:2px 0}
+.cd{border:0;background:var(--soft);color:var(--tx);border-radius:10px;height:46px;padding:4px 0 3px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;font-size:13px}
+.cd.e{background:none}
+.cd b{font-weight:600}
+.cd.today b{color:var(--ac);text-decoration:underline}
+.cd.sel{box-shadow:inset 0 0 0 2px var(--ac);background:var(--card)}
+.dots{display:flex;gap:3px;height:7px;align-items:center}
+.dt{display:inline-block;width:6px;height:6px;border-radius:50%;flex:none}
+.dt-pago{background:var(--ac)}.dt-ingreso{background:#3FA66B}.dt-gasto{background:#E8702A}.dt-ahorro{background:#F2A900}.dt-deseo{background:#8E5BD0}.dt-recordatorio{background:#7F8CA3}.dt-real{background:var(--mu)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:11.5px;color:var(--mu)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
